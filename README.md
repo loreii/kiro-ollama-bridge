@@ -33,8 +33,30 @@ The `SPEC` after `--openai` is comma-separated `key=value` pairs:
 | `model` | The model name the endpoint expects. Defaults to `name`. |
 | `ctx` | Context window reported to Kiro. Defaults to `--num-ctx`. |
 | `key` | Bearer token. Or use `key_env=VAR` to read it from an environment variable. Falls back to `$NANOATTENTION_API_KEY`, then `local`. |
+| `ctx` | Context window of *this* endpoint. The overflow guard and `--slim` budget use it instead of `--num-ctx`. |
+| `tools` | How tool calls reach the model: `native` (default, send OpenAI `tools`), `prompt` or `xml` (see below). |
+| `max_tokens` | Cap on reply length. Some servers default to a few hundred tokens, which cuts off agent replies and tool calls. |
+| `alpha` | Extra `alpha` field sent with every request, for servers with an adjustable setting such as the Qwen4-GLP steering dose. Omit it to use the server's default. |
 
-`--openai` is repeatable. OpenAI endpoints appear in the model picker just like Ollama models, and get the same `--slim`, keepalive and tool-call handling. Reasoning models that emit `<|...|>` control tokens have them stripped, and `<|content_thinking|>` output is routed to Kiro as reasoning.
+`--openai` is repeatable. OpenAI endpoints appear in the model picker just like Ollama models, and get the same `--slim`, keepalive and tool-call handling. Reasoning models that emit `<|...|>` control tokens have them stripped, `<|content_thinking|>` output (and anything before a stray `</think>`) is routed to Kiro as reasoning, and an unreachable server fails within 5 seconds with a clear message.
+
+**Servers that ignore `stream: true`** and return one JSON object are handled automatically. The reply simply arrives all at once, and keepalives cover the wait.
+
+**Servers that ignore `tools`** answer in prose ("I don't have a read_file tool"). Set `tools=prompt` or `tools=xml` and the bridge describes the tools in the system prompt, parses `<tool_call>` blocks out of the reply, and folds earlier tool calls and results back into plain text turns:
+
+| `tools=` | The model is asked to call tools as | Use for |
+|---|---|---|
+| `prompt` | `<tool_call>{"name": …, "arguments": {…}}</tool_call>` (Hermes style) | Most instruction-tuned models |
+| `xml` | `<tool_call><function=NAME><parameter=KEY>VALUE</parameter></function></tool_call>` | Qwen3-coder / Qwen4 family, which answer in this format anyway |
+
+Both syntaxes are accepted when parsing the reply, and XML parameter values are converted to the types in the tool's JSON schema (integers, booleans, arrays). Calls to tools that aren't in the request are left as text.
+
+Example with a Qwen4 server that has no tool support:
+
+```bash
+python3 kiro_ollama_bridge.py --slim --num-ctx 8192 \
+  --openai name=qwen4-glp,url=http://10.31.7.73:8804/v1,model=qwen4-glp,ctx=32768,tools=xml,max_tokens=4096
+```
 
 ## How it works
 
